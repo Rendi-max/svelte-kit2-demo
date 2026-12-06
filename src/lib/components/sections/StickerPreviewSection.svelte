@@ -35,6 +35,20 @@
 		rotation: number;
 	}
 
+	interface BrushPoint {
+		x: number;
+		y: number;
+	}
+
+	interface BrushStroke {
+		id: number;
+		points: BrushPoint[];
+		color: string;
+		size: number;
+		opacity: number;
+		glow: boolean;
+	}
+
 	type DragTarget = { kind: 'text' | 'emoji'; id: number } | null;
 
 	const FILTERS: StickerFilter[] = [
@@ -67,6 +81,22 @@
 
 	const EMOJI_PALETTE = ['😎', '🔥', '⚡', '✨', '🎨', '🚀', '❤️', '😂', '🎉', '👑'];
 	const TEXT_COLORS = ['#ffffff', '#0f172a', '#ff3e00', '#00d8ff', '#fbbf24', '#34d399'];
+	const BRUSH_COLORS = [
+		'#ff3e00',
+		'#00d8ff',
+		'#ffffff',
+		'#0f172a',
+		'#fbbf24',
+		'#34d399',
+		'#a855f7',
+		'#fb7185'
+	];
+	const TEXT_SIZE_PRESETS = [
+		{ label: 'S', size: 20 },
+		{ label: 'M', size: 30 },
+		{ label: 'L', size: 44 },
+		{ label: 'XL', size: 60 }
+	];
 	const TEXT_BGS = [
 		{ label: 'Transparan', value: 'transparent' },
 		{ label: 'Gelap', value: 'rgba(10, 10, 18, 0.72)' },
@@ -89,9 +119,18 @@
 	let videoPaused = $state(false);
 
 	// State editor layer & tab
-	let activeTab = $state<'text' | 'emoji' | 'filter'>('text');
+	let activeTab = $state<'text' | 'emoji' | 'brush' | 'filter'>('text');
 	let selectedFilterId = $state('original');
 	let showStickerBorder = $state(true);
+
+	// State Brush / Kuas
+	let brushStrokes = $state<BrushStroke[]>([]);
+	let brushColor = $state('#ff3e00');
+	let brushSize = $state(10);
+	let brushOpacity = $state(100);
+	let brushGlow = $state(false);
+	let brushDrawEnabled = $state(true);
+	let activeStrokeId = $state<number | null>(null);
 
 	let nextLayerId = 3;
 	let textLayers = $state<TextLayer[]>([
@@ -126,6 +165,9 @@
 	const activeFilter = $derived(FILTERS.find((f) => f.id === selectedFilterId) ?? FILTERS[0]);
 	const selectedText = $derived(textLayers.find((t) => t.id === selectedTextId) ?? null);
 	const selectedEmoji = $derived(emojiLayers.find((e) => e.id === selectedEmojiId) ?? null);
+	const isBrushDrawingMode = $derived(
+		activeTab === 'brush' && brushDrawEnabled && Boolean(mediaUrl)
+	);
 
 	onMount(() => {
 		return () => {
@@ -294,6 +336,92 @@
 		dragTarget = null;
 	}
 
+	function adjustTextSize(delta: number) {
+		if (!selectedText) return;
+		selectedText.fontSize = clamp(selectedText.fontSize + delta, 12, 84);
+	}
+
+	function setTextSize(value: number) {
+		if (!selectedText || !Number.isFinite(value)) return;
+		selectedText.fontSize = clamp(Math.round(value), 12, 84);
+	}
+
+	// Handler Brush / Kuas langsung di kanvas
+	function getCanvasPercentPoint(event: PointerEvent): BrushPoint | null {
+		if (!canvasEl) return null;
+		const rect = canvasEl.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return null;
+		const x = Math.round(clamp(((event.clientX - rect.left) / rect.width) * 100, 0, 100) * 100) / 100;
+		const y = Math.round(clamp(((event.clientY - rect.top) / rect.height) * 100, 0, 100) * 100) / 100;
+		return { x, y };
+	}
+
+	function startBrushStroke(event: PointerEvent) {
+		if (!isBrushDrawingMode) return;
+		const pt = getCanvasPercentPoint(event);
+		if (!pt) return;
+		event.preventDefault();
+		event.stopPropagation();
+		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+
+		const id = nextLayerId++;
+		brushStrokes.push({
+			id,
+			points: [pt],
+			color: brushColor,
+			size: brushSize,
+			opacity: brushOpacity / 100,
+			glow: brushGlow
+		});
+		activeStrokeId = id;
+	}
+
+	function moveBrushStroke(event: PointerEvent) {
+		if (activeStrokeId === null) return;
+		const pt = getCanvasPercentPoint(event);
+		if (!pt) return;
+		const stroke = brushStrokes.find((s) => s.id === activeStrokeId);
+		if (!stroke) return;
+		const last = stroke.points[stroke.points.length - 1];
+		if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.35) {
+			stroke.points.push(pt);
+		}
+	}
+
+	function stopBrushStroke() {
+		activeStrokeId = null;
+	}
+
+	function undoBrushStroke() {
+		if (brushStrokes.length === 0) return;
+		brushStrokes = brushStrokes.slice(0, -1);
+	}
+
+	function clearBrushStrokes() {
+		brushStrokes = [];
+	}
+
+	function buildSmoothSvgPath(points: BrushPoint[]): string {
+		if (points.length < 2) return '';
+		const scale = 3.4;
+		const p0 = points[0];
+		let d = `M ${(p0.x * scale).toFixed(2)} ${(p0.y * scale).toFixed(2)}`;
+		if (points.length === 2) {
+			const p1 = points[1];
+			return `${d} L ${(p1.x * scale).toFixed(2)} ${(p1.y * scale).toFixed(2)}`;
+		}
+		for (let i = 1; i < points.length - 1; i++) {
+			const curr = points[i];
+			const next = points[i + 1];
+			const mx = ((curr.x + next.x) / 2) * scale;
+			const my = ((curr.y + next.y) / 2) * scale;
+			d += ` Q ${(curr.x * scale).toFixed(2)} ${(curr.y * scale).toFixed(2)} ${mx.toFixed(2)} ${my.toFixed(2)}`;
+		}
+		const last = points[points.length - 1];
+		d += ` L ${(last.x * scale).toFixed(2)} ${(last.y * scale).toFixed(2)}`;
+		return d;
+	}
+
 	// Helper render frame gabungan ke Canvas (untuk PNG & GIF)
 	function drawRoundedRectPath(
 		ctx: CanvasRenderingContext2D,
@@ -356,6 +484,56 @@
 		}
 
 		const scaleRatio = size / 340;
+
+		// Gambar seluruh coretan BrushStroke
+		for (const stroke of brushStrokes) {
+			if (stroke.points.length === 0) continue;
+			ctx.save();
+			ctx.globalAlpha = stroke.opacity;
+			if (stroke.glow) {
+				ctx.shadowColor = stroke.color;
+				ctx.shadowBlur = 10 * scaleRatio;
+			}
+			if (stroke.points.length === 1) {
+				const pt = stroke.points[0];
+				ctx.beginPath();
+				ctx.arc(
+					(pt.x / 100) * size,
+					(pt.y / 100) * size,
+					(stroke.size * scaleRatio) / 2,
+					0,
+					Math.PI * 2
+				);
+				ctx.fillStyle = stroke.color;
+				ctx.fill();
+			} else {
+				ctx.beginPath();
+				ctx.lineCap = 'round';
+				ctx.lineJoin = 'round';
+				ctx.lineWidth = stroke.size * scaleRatio;
+				ctx.strokeStyle = stroke.color;
+				const p0 = stroke.points[0];
+				ctx.moveTo((p0.x / 100) * size, (p0.y / 100) * size);
+				if (stroke.points.length === 2) {
+					const p1 = stroke.points[1];
+					ctx.lineTo((p1.x / 100) * size, (p1.y / 100) * size);
+				} else {
+					for (let i = 1; i < stroke.points.length - 1; i++) {
+						const curr = stroke.points[i];
+						const next = stroke.points[i + 1];
+						const cx = (curr.x / 100) * size;
+						const cy = (curr.y / 100) * size;
+						const mx = (((curr.x + next.x) / 2) / 100) * size;
+						const my = (((curr.y + next.y) / 2) / 100) * size;
+						ctx.quadraticCurveTo(cx, cy, mx, my);
+					}
+					const last = stroke.points[stroke.points.length - 1];
+					ctx.lineTo((last.x / 100) * size, (last.y / 100) * size);
+				}
+				ctx.stroke();
+			}
+			ctx.restore();
+		}
 
 		// Gambar seluruh EmojiLayer
 		for (let i = 0; i < emojiLayers.length; i++) {
@@ -670,6 +848,41 @@
 								{/if}
 							</div>
 
+							<!-- Render Coretan Brush SVG -->
+							<svg
+								viewBox="0 0 340 340"
+								class="pointer-events-none absolute inset-0 h-full w-full"
+								aria-hidden="true"
+							>
+								{#each brushStrokes as stroke (stroke.id)}
+									{#if stroke.points.length === 1}
+										<circle
+											cx={stroke.points[0].x * 3.4}
+											cy={stroke.points[0].y * 3.4}
+											r={stroke.size / 2}
+											fill={stroke.color}
+											opacity={stroke.opacity}
+											style={stroke.glow
+												? `filter: drop-shadow(0 0 6px ${stroke.color})`
+												: undefined}
+										/>
+									{:else if stroke.points.length > 1}
+										<path
+											d={buildSmoothSvgPath(stroke.points)}
+											fill="none"
+											stroke={stroke.color}
+											stroke-width={stroke.size}
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											opacity={stroke.opacity}
+											style={stroke.glow
+												? `filter: drop-shadow(0 0 6px ${stroke.color})`
+												: undefined}
+										/>
+									{/if}
+								{/each}
+							</svg>
+
 							<!-- Render Semua Layer Emoji (Bisa Drag Langsung) -->
 							{#each emojiLayers as emoji (emoji.id)}
 								<button
@@ -729,6 +942,22 @@
 									{text.content || 'TEKS'}
 								</button>
 							{/each}
+
+							{#if isBrushDrawingMode}
+								<span
+									class="pointer-events-none absolute left-3 top-3 z-30 rounded-full border border-violet-400/40 bg-violet-600/85 px-2.5 py-0.5 font-mono text-[10px] font-bold text-white shadow"
+								>
+									Mode Kuas Aktif
+								</span>
+								<div
+									role="presentation"
+									class="absolute inset-0 z-20 cursor-crosshair touch-none"
+									onpointerdown={startBrushStroke}
+									onpointermove={moveBrushStroke}
+									onpointerup={stopBrushStroke}
+									onpointercancel={stopBrushStroke}
+								></div>
+							{/if}
 						{/if}
 					</div>
 
@@ -797,7 +1026,10 @@
 						</div>
 
 						<p class="mt-3 text-center font-mono text-[11px] text-slate-400">
-							{exportStatus || `File: ${mediaName} • Seret teks atau emoji langsung di kanvas`}
+							{exportStatus ||
+								(isBrushDrawingMode
+									? `File: ${mediaName} • Mode Kuas aktif — coret langsung di kanvas`
+									: `File: ${mediaName} • Seret teks atau emoji langsung di kanvas`)}
 						</p>
 					{/if}
 				</div>
@@ -827,14 +1059,14 @@
 							</button>
 						</div>
 					{:else}
-						<!-- Tab Switcher: Teks | Emoji | Filter -->
+						<!-- Tab Switcher: Teks | Emoji | Brush | Filter -->
 						<div class="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
-							<div class="inline-flex rounded-full border border-white/10 bg-white/5 p-1">
+							<div class="inline-flex flex-wrap rounded-full border border-white/10 bg-white/5 p-1">
 								<button
 									type="button"
 									onclick={() => (activeTab = 'text')}
 									class={[
-										'cursor-pointer rounded-full px-4 py-1.5 text-xs font-bold transition',
+										'cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-bold transition',
 										activeTab === 'text' ? 'bg-svelte text-white' : 'text-slate-300 hover:text-white'
 									]}
 								>
@@ -844,7 +1076,7 @@
 									type="button"
 									onclick={() => (activeTab = 'emoji')}
 									class={[
-										'cursor-pointer rounded-full px-4 py-1.5 text-xs font-bold transition',
+										'cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-bold transition',
 										activeTab === 'emoji'
 											? 'bg-accent-cyan text-slate-950'
 											: 'text-slate-300 hover:text-white'
@@ -854,9 +1086,21 @@
 								</button>
 								<button
 									type="button"
+									onclick={() => (activeTab = 'brush')}
+									class={[
+										'cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-bold transition',
+										activeTab === 'brush'
+											? 'bg-violet-500 text-white'
+											: 'text-slate-300 hover:text-white'
+									]}
+								>
+									Brush ({brushStrokes.length})
+								</button>
+								<button
+									type="button"
 									onclick={() => (activeTab = 'filter')}
 									class={[
-										'cursor-pointer rounded-full px-4 py-1.5 text-xs font-bold transition',
+										'cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-bold transition',
 										activeTab === 'filter'
 											? 'bg-accent-emerald text-slate-950'
 											: 'text-slate-300 hover:text-white'
@@ -928,6 +1172,75 @@
 											bind:value={selectedText.content}
 											placeholder="Ketik teks stiker..."
 											class="mt-2 w-full rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-sm font-semibold text-white outline-none focus:border-svelte"
+										/>
+									</div>
+
+									<!-- Pengaturan Ukuran Teks Lengkap -->
+									<div class="rounded-xl border border-white/10 bg-white/[0.03] p-3.5">
+										<div class="flex flex-wrap items-center justify-between gap-2">
+											<label
+												for="txt-size"
+												class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-300"
+											>
+												Ukuran Teks ({selectedText.fontSize}px)
+											</label>
+
+											<div class="flex flex-wrap items-center gap-1.5">
+												<button
+													type="button"
+													onclick={() => adjustTextSize(-2)}
+													class="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-bold text-slate-200 hover:border-svelte hover:text-white"
+												>
+													A-
+												</button>
+												{#each TEXT_SIZE_PRESETS as preset (preset.label)}
+													<button
+														type="button"
+														onclick={() => setTextSize(preset.size)}
+														class={[
+															'cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-bold transition',
+															selectedText.fontSize === preset.size
+																? 'border-svelte bg-svelte/25 text-white'
+																: 'border-white/10 bg-white/5 text-slate-300 hover:text-white'
+														]}
+													>
+														{preset.label}
+													</button>
+												{/each}
+												<button
+													type="button"
+													onclick={() => adjustTextSize(2)}
+													class="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-bold text-slate-200 hover:border-svelte hover:text-white"
+												>
+													A+
+												</button>
+												<div class="flex items-center gap-1 rounded-lg border border-white/15 bg-black/50 px-2 py-0.5">
+													<input
+														type="number"
+														aria-label="Ukuran font dalam piksel"
+														min={12}
+														max={84}
+														value={selectedText.fontSize}
+														oninput={(e) => {
+															const val = Number((e.currentTarget as HTMLInputElement).value);
+															if (val >= 12 && val <= 84) setTextSize(val);
+														}}
+														onchange={(e) =>
+															setTextSize(Number((e.currentTarget as HTMLInputElement).value))}
+														class="w-11 bg-transparent text-center font-mono text-xs font-bold text-white outline-none"
+													/>
+													<span class="font-mono text-[10px] text-slate-400">px</span>
+												</div>
+											</div>
+										</div>
+
+										<input
+											id="txt-size"
+											type="range"
+											min="12"
+											max="84"
+											bind:value={selectedText.fontSize}
+											class="mt-3 w-full accent-[#ff3e00]"
 										/>
 									</div>
 
@@ -1055,21 +1368,8 @@
 										</div>
 									</div>
 
-									<!-- Ukuran, Rotasi & Posisi X/Y -->
-									<div class="grid gap-4 sm:grid-cols-2">
-										<div>
-											<label for="txt-size" class="block font-mono text-xs text-slate-300">
-												Ukuran Font ({selectedText.fontSize}px)
-											</label>
-											<input
-												id="txt-size"
-												type="range"
-												min="16"
-												max="56"
-												bind:value={selectedText.fontSize}
-												class="mt-1.5 w-full accent-[#ff3e00]"
-											/>
-										</div>
+									<!-- Rotasi & Posisi X/Y -->
+									<div class="grid gap-4 sm:grid-cols-3">
 										<div>
 											<label for="txt-rot" class="block font-mono text-xs text-slate-300">
 												Rotasi ({selectedText.rotation}°)
@@ -1253,6 +1553,152 @@
 										</div>
 									</div>
 								{/if}
+							</div>
+						{:else if activeTab === 'brush'}
+							<!-- Panel Kuas / Coretan Bebas -->
+							<div class="space-y-5">
+								<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 p-3.5">
+									<div class="flex items-center gap-3">
+										<div class="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-black/50">
+											<span
+												class="inline-block rounded-full"
+												style:width={`${clamp(brushSize, 4, 28)}px`}
+												style:height={`${clamp(brushSize, 4, 28)}px`}
+												style:background-color={brushColor}
+												style:opacity={brushOpacity / 100}
+												style:box-shadow={brushGlow ? `0 0 12px ${brushColor}` : 'none'}
+											></span>
+										</div>
+										<div>
+											<p class="text-xs font-bold text-white">Mode Gambar di Kanvas</p>
+											<p class="text-[11px] text-slate-400">
+												{brushDrawEnabled
+													? 'Coret langsung pada stiker. Matikan jika ingin menggeser teks/emoji.'
+													: 'Mode gambar dijeda — geser teks/emoji aktif kembali.'}
+											</p>
+										</div>
+									</div>
+									<button
+										type="button"
+										onclick={() => (brushDrawEnabled = !brushDrawEnabled)}
+										class={[
+											'cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-bold transition',
+											brushDrawEnabled
+												? 'bg-violet-500 text-white shadow shadow-violet-500/30'
+												: 'border border-white/20 bg-black/40 text-slate-300'
+										]}
+									>
+										{brushDrawEnabled ? 'Aktif' : 'Nonaktif'}
+									</button>
+								</div>
+
+								<div>
+									<p class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
+										Warna Kuas
+									</p>
+									<div class="mt-2 flex flex-wrap items-center gap-2">
+										{#each BRUSH_COLORS as c (c)}
+											<button
+												type="button"
+												aria-label={`Pilih warna kuas ${c}`}
+												onclick={() => (brushColor = c)}
+												class={[
+													'h-7 w-7 cursor-pointer rounded-full border-2 transition',
+													brushColor === c ? 'scale-110 border-white' : 'border-white/20'
+												]}
+												style:background-color={c}
+											></button>
+										{/each}
+										<input
+											type="color"
+											aria-label="Warna kuas kustom"
+											bind:value={brushColor}
+											class="h-7 w-8 cursor-pointer rounded border border-white/20 bg-transparent"
+										/>
+									</div>
+								</div>
+
+								<div class="grid gap-4 sm:grid-cols-2">
+									<div>
+										<div class="flex items-center justify-between">
+											<label for="brush-size" class="font-mono text-xs text-slate-300">
+												Ukuran Kuas ({brushSize}px)
+											</label>
+											<div class="flex items-center gap-1">
+												<button
+													type="button"
+													onclick={() => (brushSize = clamp(brushSize - 2, 2, 36))}
+													class="cursor-pointer rounded border border-white/15 bg-white/5 px-2 py-0.5 text-xs font-bold text-slate-200 hover:text-white"
+												>
+													-
+												</button>
+												<button
+													type="button"
+													onclick={() => (brushSize = clamp(brushSize + 2, 2, 36))}
+													class="cursor-pointer rounded border border-white/15 bg-white/5 px-2 py-0.5 text-xs font-bold text-slate-200 hover:text-white"
+												>
+													+
+												</button>
+											</div>
+										</div>
+										<input
+											id="brush-size"
+											type="range"
+											min="2"
+											max="36"
+											bind:value={brushSize}
+											class="mt-1.5 w-full accent-[#8b5cf6]"
+										/>
+									</div>
+
+									<div>
+										<label for="brush-opacity" class="block font-mono text-xs text-slate-300">
+											Opasitas ({brushOpacity}%)
+										</label>
+										<input
+											id="brush-opacity"
+											type="range"
+											min="20"
+											max="100"
+											bind:value={brushOpacity}
+											class="mt-2.5 w-full accent-[#00d8ff]"
+										/>
+									</div>
+								</div>
+
+								<div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4">
+									<button
+										type="button"
+										onclick={() => (brushGlow = !brushGlow)}
+										class={[
+											'cursor-pointer rounded-full border px-4 py-1.5 text-xs font-bold transition',
+											brushGlow
+												? 'border-accent-cyan bg-accent-cyan/20 text-white'
+												: 'border-white/15 bg-white/5 text-slate-300'
+										]}
+									>
+										Efek Neon Glow: {brushGlow ? 'ON' : 'OFF'}
+									</button>
+
+									<div class="flex flex-wrap gap-2">
+										<button
+											type="button"
+											disabled={brushStrokes.length === 0}
+											onclick={undoBrushStroke}
+											class="cursor-pointer rounded-full border border-white/15 bg-white/5 px-4 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+										>
+											Undo Goresan
+										</button>
+										<button
+											type="button"
+											disabled={brushStrokes.length === 0}
+											onclick={clearBrushStrokes}
+											class="cursor-pointer rounded-full border border-rose-500/30 bg-rose-500/10 px-4 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+										>
+											Hapus Semua ({brushStrokes.length})
+										</button>
+									</div>
+								</div>
 							</div>
 						{:else}
 							<!-- Panel Filter & Bingkai -->

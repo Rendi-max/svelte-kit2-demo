@@ -107,6 +107,14 @@ function encodeLzw(indices: Uint8Array): Uint8Array {
 
 	writeBits(clearCode, codeSize);
 
+	if (indices.length === 0) {
+		writeBits(eoiCode, codeSize);
+		if (curBits > 0) pushByte(curByte);
+		if (subBlock.length > 0) out.push(subBlock.length, ...subBlock);
+		out.push(0);
+		return new Uint8Array(out);
+	}
+
 	let prefix = indices[0];
 	for (let i = 1; i < indices.length; i++) {
 		const suffix = indices[i];
@@ -118,10 +126,10 @@ function encodeLzw(indices: Uint8Array): Uint8Array {
 		} else {
 			writeBits(prefix, codeSize);
 			if (nextCode < 4096) {
-				dict.set(key, nextCode++);
 				if (nextCode === 1 << codeSize && codeSize < 12) {
 					codeSize++;
 				}
+				dict.set(key, nextCode++);
 			} else {
 				writeBits(clearCode, codeSize);
 				dict.clear();
@@ -133,6 +141,9 @@ function encodeLzw(indices: Uint8Array): Uint8Array {
 	}
 
 	writeBits(prefix, codeSize);
+	if (nextCode === 1 << codeSize && codeSize < 12) {
+		codeSize++;
+	}
 	writeBits(eoiCode, codeSize);
 
 	if (curBits > 0) {
