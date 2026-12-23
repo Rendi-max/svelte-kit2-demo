@@ -133,7 +133,7 @@
 			surface="glass"
 			itemStyle="pill"
 			hoverEffect="fill"
-			indicator="dot"
+			indicator="pill"
 			size="md"
 			collapse="auto"
 			ariaLabel="Navigasi Utama"
@@ -172,35 +172,51 @@
 </header>
 
 <style>
-	.stickcraft-nav :global(li > a) {
+	header :global(.stickcraft-nav li > a) {
 		transition:
 			color 250ms ease,
 			transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
 			box-shadow 360ms cubic-bezier(0.22, 1, 0.36, 1);
 	}
 
-	.stickcraft-nav :global(li > a[aria-current='page']) {
-		box-shadow:
-			inset 0 0 0 1px rgba(0, 216, 255, 0.4),
-			inset 0 1px 0 rgba(255, 255, 255, 0.16),
-			0 0 16px -4px rgba(0, 216, 255, 0.35);
+	header :global(.stickcraft-nav li > a > span[aria-hidden='true']:first-child) {
+		transition-property: transform, opacity;
 	}
 
-	.stickcraft-nav :global(li[data-hover] > a) {
-		transform: translateY(-1px);
+	header :global(.stickcraft-nav li:not([data-on]) > a > span[aria-hidden='true']:first-child) {
+		opacity: 0.4;
+	}
+
+	header :global(.stickcraft-nav li[data-on] > a > span[aria-hidden='true']:first-child) {
+		opacity: 1;
+	}
+
+	header :global(.stickcraft-nav li[data-on] > a) {
 		box-shadow:
 			0 0 22px -3px rgba(255, 62, 0, 0.72),
 			0 0 14px -2px rgba(139, 92, 246, 0.55),
 			inset 0 1px 0 rgba(255, 255, 255, 0.35);
 	}
 
-	.stickcraft-nav :global(> span:first-child) {
+	header :global(.stickcraft-nav li[data-on][data-hover] > a) {
+		transform: translateY(-1px);
+	}
+
+	header :global(.stickcraft-nav li[data-hover]:not([data-on]) > a) {
+		transform: translateY(-1px);
+		box-shadow:
+			0 0 18px -4px rgba(255, 62, 0, 0.32),
+			0 0 12px -3px rgba(139, 92, 246, 0.25),
+			inset 0 0 0 1px rgba(255, 110, 64, 0.32);
+	}
+
+	header :global(.stickcraft-nav > span:first-child) {
 		transition:
 			transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
 			box-shadow 360ms ease;
 	}
 
-	.stickcraft-nav :global(> span:first-child:hover) {
+	header :global(.stickcraft-nav > span:first-child:hover) {
 		transform: scale(1.06);
 		box-shadow:
 			0 0 22px -2px rgba(255, 62, 0, 0.55),
